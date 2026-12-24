@@ -93,6 +93,15 @@
   .df code { font-family:ui-monospace,Menlo,monospace; color:var(--chg); font-size:13px; flex:1; }
   #toast { position:fixed; bottom:22px; left:50%; transform:translateX(-50%); background:#1d2a58; border:1px solid var(--acc); padding:10px 18px; border-radius:12px; font-size:13px; opacity:0; pointer-events:none; transition:.25s; z-index:10; }
   #toast.on { opacity:1; }
+  /* 保存中モーダル */
+  #busy { width:min(320px,86vw); padding:30px 24px; text-align:center; }
+  #busy[open] { display:flex; flex-direction:column; align-items:center; gap:16px; }
+  #busy:focus { outline:none; }
+  #busyIcon { width:44px; height:44px; font-size:36px; line-height:44px; }
+  #busy.spin #busyIcon { border:4px solid var(--keyb); border-top-color:var(--acc); border-radius:50%; animation:spin .8s linear infinite; }
+  #busy.done #busyIcon { color:#6ee7b7; }
+  #busyText { font-size:14px; overflow-wrap:anywhere; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   @media (max-width:1100px) { .app { grid-template-columns:1fr; } aside { position:static; max-height:none; } #list { max-height:60vh; } }
 </style>
 </head>
@@ -131,6 +140,10 @@
   <div id="dbody"></div>
   <div class="df"><code id="dprev"></code><button class="btn" id="dreset">元に戻す</button><button class="btn pri" id="dok">適用</button></div>
 </dialog>
+<dialog id="busy" closedby="none" tabindex="-1" aria-labelledby="busyText">
+  <div id="busyIcon" aria-hidden="true"></div>
+  <div id="busyText" role="status"></div>
+</dialog>
 <div id="toast"></div>
 
 <script>
@@ -167,7 +180,7 @@ const MODS = new Set(['LCTRL','LSHFT','LGUI','LALT']);
 const MODPFX = { LC:'Ctrl', LS:'Shift', LG:'Win', LA:'Alt' };
 const MODORDER = ['LC', 'LS', 'LA', 'LG'];
 
-let srcText = '', srcLabel = '', defs = {}, layers = [], cur = 0, handle = null, documentVersion = 0, saving = false;
+let srcText = '', srcLabel = '', defs = {}, layers = [], cur = 0, handle = null, saving = false;
 // layers[i] = { name, keys: [{ orig, cur, start, end }] }
 
 const GDESC = {}, GOF = {};
@@ -498,30 +511,35 @@ $('dok').onclick = () => {
 };
 
 // ---------- save / load ----------
+const SPIN_MS = 400, DONE_MS = 600; // 一瞬で終わっても見えるよう、合計で最低1秒は表示する
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function showBusy(state, text) {
+  const d = $('busy');
+  d.className = state;
+  $('busyIcon').textContent = { pick: '📄', spin: '', done: '✓' }[state];
+  $('busyText').textContent = text;
+  if (!d.open) d.showModal();
+}
 async function save() {
   if (saving) return;
   const text = buildText();
   if (!window.showOpenFilePicker) { download(text); return toast('このブラウザは直接保存に非対応のためダウンロードしました'); }
-  const version = documentVersion;
-  let target = handle;
   saving = true;
   try {
+    let target = handle;
     if (!target) {
-      toast('上書きする .keymap ファイルを選択してください');
+      showBusy('pick', '上書きする .keymap ファイルを選択してください');
       [target] = await showOpenFilePicker({ types: [{ description: 'ZMK keymap', accept: { 'text/plain': ['.keymap'] } }] });
     }
-    const w = await target.createWritable();
-    await w.write(text); await w.close();
-    toast(`${target.name} に保存しました`);
-    if (version === documentVersion) {
-      const current = layers.map(l => l.keys.map(k => k.cur));
-      load(text, target.name + ' (保存済み)', true);
-      layers.forEach((l, i) => l.keys.forEach((k, j) => { k.cur = current[i][j]; }));
-      handle = target;
-      renderAll();
-    }
+    showBusy('spin', '保存中…');
+    const write = async () => { const w = await target.createWritable(); await w.write(text); await w.close(); };
+    await Promise.all([write(), sleep(SPIN_MS)]);
+    handle = target;
+    load(text, target.name + ' (保存済み)', true);
+    showBusy('done', `${target.name} に保存しました`);
+    await sleep(DONE_MS);
   } catch (e) { if (e.name !== 'AbortError') toast('保存に失敗: ' + e.message); }
-  finally { saving = false; }
+  finally { saving = false; $('busy').close(); }
 }
 function download(text) {
   const a = mk('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); a.download = 'poached_eggs.keymap'; a.click();
@@ -529,7 +547,7 @@ function download(text) {
 function load(text, label, keepLayer) {
   const parsed = parse(text);
   srcText = text; srcLabel = label;
-  defs = parsed.defs; layers = parsed.layers; documentVersion++;
+  defs = parsed.defs; layers = parsed.layers;
   $('src').textContent = label;
   $('msg').hidden = true; $('board').hidden = false;
   cur = keepLayer ? Math.min(cur, layers.length - 1) : 0;
@@ -544,12 +562,20 @@ $('free').onchange = () => layers.length && renderList();
 $('file').onchange = async e => {
   const f = e.target.files[0];
   if (f) {
-    try { load(await f.text(), f.name); handle = null; }
+    try {
+      const text = await f.text();
+      if (saving) throw new Error('保存中です');
+      load(text, f.name); handle = null;
+    }
     catch (err) { toast('読込に失敗: ' + err.message); }
     e.target.value = '';
   }
 };
+// 保存が終わるまで Esc でも閉じさせない (closedby 未対応のブラウザ向け)
+$('busy').oncancel = e => e.preventDefault();
+$('busy').onclose = () => { if (saving) $('busy').showModal(); };
 document.addEventListener('keydown', e => {
+  if (saving) { if (e.key === 'Escape') e.preventDefault(); return; }
   if ($('dlg').open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
   if (/^[0-9]$/.test(e.key)) select(+e.key);
   if (e.key === 'ArrowRight') select((cur + 1) % layers.length);
