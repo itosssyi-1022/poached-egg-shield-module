@@ -28,7 +28,7 @@
   .wrap { padding:22px; background:rgba(19,26,43,.7); border:1px solid #232d52; border-radius:24px; box-shadow:0 20px 60px rgba(0,0,0,.45); }
   #board { position:relative; margin:0 auto; }
   .key { position:absolute; border-radius:10px; background:linear-gradient(180deg,#1f2a4d,var(--key)); border:1px solid var(--keyb); display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; transition:background .15s,box-shadow .15s; overflow:hidden; padding:2px; cursor:pointer; color:var(--txt); }
-  .key:hover { box-shadow:0 0 0 2px var(--acc); }
+  .key:hover, .key:focus-visible { box-shadow:0 0 0 2px var(--acc); }
   .key .pos { position:absolute; top:3px; left:5px; font-size:calc(9px*var(--k)); color:#4b5784; }
   .key .main { font-size:calc(17px*var(--k)); font-weight:600; line-height:1.1; white-space:nowrap; }
   .key .sub { font-size:calc(10px*var(--k)); color:var(--dim); margin-top:2px; }
@@ -167,7 +167,7 @@ const MODS = new Set(['LCTRL','LSHFT','LGUI','LALT']);
 const MODPFX = { LC:'Ctrl', LS:'Shift', LG:'Win', LA:'Alt' };
 const MODORDER = ['LC', 'LS', 'LA', 'LG'];
 
-let srcText = '', srcLabel = '', defs = {}, layers = [], cur = 0, handle = null;
+let srcText = '', srcLabel = '', defs = {}, layers = [], cur = 0, handle = null, documentVersion = 0, saving = false;
 // layers[i] = { name, keys: [{ orig, cur, start, end }] }
 
 const GDESC = {}, GOF = {};
@@ -179,22 +179,34 @@ const mk = (tag, cls, html) => { const d = document.createElement(tag); if (cls)
 
 // ---------- parse / build ----------
 function parse(text) {
-  defs = {};
-  for (const m of text.matchAll(/^#define\s+(JP_\w+)\s+.*?\/\/\s*(\S+)/gm)) defs[m[1]] = m[2];
-  layers = [];
-  for (const m of text.matchAll(/(\w+)\s*\{\s*bindings\s*=\s*<([\s\S]*?)>\s*;/g)) {
-    const body = m[2];
-    const base = m.index + m[0].indexOf(body, m[0].indexOf('<'));
-    const keys = [...body.matchAll(/&[A-Za-z_]\w*(?:[ \t]+[^\s&]+)*/g)].map(t => ({ orig: t[0], cur: t[0], start: base + t.index, end: base + t.index + t[0].length }));
-    layers.push({ name: m[1], keys });
+  const parsedDefs = {}, parsedLayers = [];
+  for (const m of text.matchAll(/^#define\s+(JP_\w+)\s+.*?\/\/\s*(\S+)/gm)) parsedDefs[m[1]] = m[2];
+  const masked = text.replace(/\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g,
+    s => s.replace(/[^\r\n]/g, ' '));
+  for (const m of masked.matchAll(/(\w+)\s*\{([^{}]*)\}/g)) {
+    const binding = /\bbindings\s*=\s*<([\s\S]*?)>\s*;/.exec(m[2]);
+    if (!binding) continue;
+    const body = binding[1];
+    const base = m.index + m[0].indexOf('{') + 1 + binding.index + binding[0].indexOf('<') + 1;
+    const keys = [...body.matchAll(/&[A-Za-z_]\w*(?:[ \t]+[^\s&]+)*/g)].map(t => {
+      const start = base + t.index, end = start + t[0].length;
+      const orig = t[0].replace(/\s+/g, ' ');
+      const comments = text.slice(start, end).match(/\/\*[\s\S]*?\*\//g) || [];
+      return { orig, cur: orig, start, end, comments };
+    });
+    if (keys.length !== PHYS.length || keys.some(k => !validBinding(k.cur))) throw new Error('未対応の bindings 形式です');
+    parsedLayers.push({ name: m[1], keys });
   }
+  if (!parsedLayers.length) throw new Error('レイヤーが見つかりません');
+  return { defs: parsedDefs, layers: parsedLayers };
 }
 function buildText() {
   const edits = layers.flatMap(l => l.keys).filter(k => k.cur !== k.orig).sort((a, b) => b.start - a.start);
   let t = srcText;
   for (const k of edits) {
-    const pad = Math.max(0, k.end - k.start - k.cur.length);
-    t = t.slice(0, k.start) + k.cur + ' '.repeat(pad) + t.slice(k.end);
+    const replacement = k.cur + k.comments.map(c => ' ' + c).join('');
+    const pad = Math.max(0, k.end - k.start - replacement.length);
+    t = t.slice(0, k.start) + replacement + ' '.repeat(pad) + t.slice(k.end);
   }
   return t;
 }
@@ -202,6 +214,12 @@ const changedCount = i => layers[i].keys.filter(k => k.cur !== k.orig).length;
 const totalChanged = () => layers.reduce((n, _, i) => n + changedCount(i), 0);
 
 // ---------- binding helpers ----------
+function validBinding(str) {
+  if (!/^&[A-Za-z_]\w*(?:\s+\S+)*$/.test(str)) return false;
+  const [type, ...args] = str.slice(1).split(/\s+/);
+  const required = { kp: 1, lt: 2, mo: 1, tog: 1, to: 1, sl: 1, bt: 1 };
+  return args.length >= (required[type] || 0) && (type !== 'bt' || !['BT_SEL', 'BT_DISC'].includes(args[0]) || args.length >= 2);
+}
 function splitMods(k) {
   const mods = [];
   for (let m; (m = k.match(/^(L[CSGA])\((.+)\)$/));) { mods.push(m[1]); k = m[2]; }
@@ -266,7 +284,8 @@ function render() {
       ghosted = true;
     }
     const changed = key.cur !== key.orig;
-    const k = mk('div', 'key ' + d.cls + (changed ? ' changed' : '') + (String(d.main).length > 5 || String(d.main).includes('+') ? ' long' : ''));
+    const k = mk('button', 'key ' + d.cls + (changed ? ' changed' : '') + (String(d.main).length > 5 || String(d.main).includes('+') ? ' long' : ''));
+    k.type = 'button';
     k.dataset.i = i;
     k.style.cssText = `left:${x * U + 3}px;top:${y * U + 3}px;width:${w * U - 6}px;height:${100 * U - 6}px`;
     k.title = `#${i + 1}  ${key.cur}` + (changed ? `\n(元: ${key.orig})` : '') + (ghosted ? '\n(&trans → Base のキーを表示中)' : '') + '\nクリックで変更';
@@ -473,32 +492,44 @@ $('dx').onclick = () => $('dlg').close();
 $('dreset').onclick = () => { const k = layers[ed.layer].keys[ed.idx]; k.cur = k.orig; $('dlg').close(); renderAll(); };
 $('dok').onclick = () => {
   const v = compose(ed.st);
-  if (!/^&[A-Za-z_]\w*/.test(v)) return toast('&behavior 形式で入力してください');
+  if (!validBinding(v)) return toast('&behavior と必要な引数を入力してください');
   layers[ed.layer].keys[ed.idx].cur = v.replace(/\s+/g, ' ');
   $('dlg').close(); renderAll();
 };
 
 // ---------- save / load ----------
 async function save() {
+  if (saving) return;
   const text = buildText();
   if (!window.showOpenFilePicker) { download(text); return toast('このブラウザは直接保存に非対応のためダウンロードしました'); }
+  const version = documentVersion;
+  let target = handle;
+  saving = true;
   try {
-    if (!handle) {
+    if (!target) {
       toast('上書きする .keymap ファイルを選択してください');
-      [handle] = await showOpenFilePicker({ types: [{ description: 'ZMK keymap', accept: { 'text/plain': ['.keymap'] } }] });
+      [target] = await showOpenFilePicker({ types: [{ description: 'ZMK keymap', accept: { 'text/plain': ['.keymap'] } }] });
     }
-    const w = await handle.createWritable();
+    const w = await target.createWritable();
     await w.write(text); await w.close();
-    toast(`${handle.name} に保存しました`);
-    load(text, handle.name + ' (保存済み)', true);
+    toast(`${target.name} に保存しました`);
+    if (version === documentVersion) {
+      const current = layers.map(l => l.keys.map(k => k.cur));
+      load(text, target.name + ' (保存済み)', true);
+      layers.forEach((l, i) => l.keys.forEach((k, j) => { k.cur = current[i][j]; }));
+      handle = target;
+      renderAll();
+    }
   } catch (e) { if (e.name !== 'AbortError') toast('保存に失敗: ' + e.message); }
+  finally { saving = false; }
 }
 function download(text) {
   const a = mk('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); a.download = 'poached_eggs.keymap'; a.click();
 }
 function load(text, label, keepLayer) {
+  const parsed = parse(text);
   srcText = text; srcLabel = label;
-  parse(text);
+  defs = parsed.defs; layers = parsed.layers; documentVersion++;
   $('src').textContent = label;
   $('msg').hidden = true; $('board').hidden = false;
   cur = keepLayer ? Math.min(cur, layers.length - 1) : 0;
@@ -510,7 +541,14 @@ $('revertAll').onclick = () => { if (confirm('全ての変更を元に戻しま�
 $('ghost').onchange = () => layers.length && render();
 $('q').oninput = () => layers.length && renderList();
 $('free').onchange = () => layers.length && renderList();
-$('file').onchange = async e => { const f = e.target.files[0]; if (f) { handle = null; load(await f.text(), f.name); } };
+$('file').onchange = async e => {
+  const f = e.target.files[0];
+  if (f) {
+    try { load(await f.text(), f.name); handle = null; }
+    catch (err) { toast('読込に失敗: ' + err.message); }
+    e.target.value = '';
+  }
+};
 document.addEventListener('keydown', e => {
   if ($('dlg').open || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
   if (/^[0-9]$/.test(e.key)) select(+e.key);
