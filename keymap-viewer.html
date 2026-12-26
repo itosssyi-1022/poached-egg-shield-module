@@ -597,12 +597,14 @@ async function buildPdf() {
     put('endobj\n');
   };
   const { w, h, perPage } = PDF_PAGE, pages = Math.ceil(layers.length / perPage);
+  // 圧縮を待つ間に編集や読込をされても内容が混ざらないよう、全ページを先に描く
+  const canvases = Array.from({ length: pages }, (_, p) => drawPdfPage(p * perPage));
   put('%PDF-1.4\n');
   put(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])); // バイナリを含む目印
   obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
   obj(2, `<< /Type /Pages /Count ${pages} /Kids [${Array.from({ length: pages }, (_, p) => `${3 + p * 3} 0 R`).join(' ')}] >>`);
   for (let p = 0; p < pages; p++) {
-    const n = 3 + p * 3, canvas = drawPdfPage(p * perPage);
+    const n = 3 + p * 3, canvas = canvases[p];
     const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
     const rgb = new Uint8Array(data.length / 4 * 3);
     for (let i = 0, j = 0; i < data.length; i += 4) { rgb[j++] = data[i]; rgb[j++] = data[i + 1]; rgb[j++] = data[i + 2]; }
