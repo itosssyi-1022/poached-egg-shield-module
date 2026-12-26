@@ -103,6 +103,7 @@
 <body>
 <header>
   <h1>poached_eggs · Keymap</h1><span class="src" id="src"></span><span class="sp"></span>
+  <button class="btn" id="pdf" disabled>PDF をダウンロード</button>
   <button class="btn" id="revertAll" disabled>全て元に戻す</button>
   <button class="btn pri" id="save" disabled>保存 (ダウンロード)</button>
 </header>
@@ -269,6 +270,14 @@ function classify(str) {
 }
 
 // ---------- render ----------
+// キーの表示内容。ghost なら &trans を Base のキーで表す
+function displayKey(l, i, ghost) {
+  const key = layers[l].keys[i];
+  if (key.cur === '&trans' && l > 0 && ghost) {
+    return { main: describe(layers[0].keys[i].cur).main, sub: 'trans', cls: 'trans ghost', ghosted: true };
+  }
+  return describe(key.cur);
+}
 function render() {
   const board = $('board');
   board.innerHTML = '';
@@ -279,19 +288,13 @@ function render() {
   const ghost = $('ghost').checked;
   const layer = layers[cur];
   PHYS.forEach(([x, y, w], i) => {
-    const key = layer.keys[i] || { cur: '&none', orig: '&none' };
-    let d = describe(key.cur), ghosted = false;
-    if (key.cur === '&trans' && cur > 0 && ghost && layers[0].keys[i]) {
-      const b = describe(layers[0].keys[i].cur);
-      d = { main: b.main, sub: 'trans', cls: 'trans ghost' };
-      ghosted = true;
-    }
+    const key = layer.keys[i], d = displayKey(cur, i, ghost);
     const changed = key.cur !== key.orig;
     const k = mk('button', 'key ' + d.cls + (changed ? ' changed' : '') + (String(d.main).length > 5 || String(d.main).includes('+') ? ' long' : ''));
     k.type = 'button';
     k.dataset.i = i;
     k.style.cssText = `left:${x * U + 3}px;top:${y * U + 3}px;width:${w * U - 6}px;height:${100 * U - 6}px`;
-    k.title = `#${i + 1}  ${key.cur}` + (changed ? `\n(元: ${key.orig})` : '') + (ghosted ? '\n(&trans → Base のキーを表示中)' : '') + '\nクリックで変更';
+    k.title = `#${i + 1}  ${key.cur}` + (changed ? `\n(元: ${key.orig})` : '') + (d.ghosted ? '\n(&trans → Base のキーを表示中)' : '') + '\nクリックで変更';
     k.innerHTML = `<span class="pos">${i + 1}</span><span class="main">${esc(d.main).replace(/[+_](?=.)/g, "$&<wbr>")}</span>` + (d.sub ? `<span class="sub">${esc(d.sub)}</span>` : '');
     k.onclick = () => openEditor(cur, i);
     board.appendChild(k);
@@ -524,13 +527,117 @@ $('dok').onclick = () => {
 
 // ---------- save / load ----------
 const FILE_NAME = 'poached_eggs.keymap';
+function download(blob, name) {
+  const a = mk('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
 function save() {
   const text = buildText();
-  const a = mk('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); a.download = FILE_NAME; a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  download(new Blob([text], { type: 'text/plain' }), FILE_NAME);
   savedText = text; // 保存済みの内容なら、ページを離れるときに警告しない
   toast(`${FILE_NAME} をダウンロードしました`);
 }
+
+// ---------- PDF ----------
+// 全レイヤーを A4 縦 (5 レイヤー/ページ) に描き、画像として PDF に入れる。
+// 画像にするのは、日本語フォントを埋め込まずに済ませるため。印刷向けに白地で描く。
+const PDF_NAME = 'poached_eggs_keymap.pdf';
+const PDF_PAGE = { w: 595.28, h: 841.89, mx: 50, my: 24, head: 26, title: 17, perPage: 5, scale: 300 / 72 }; // 単位 pt, 300dpi
+const PDF_COLOR = { text: '#1a2036', dim: '#5a6382', border: '#a9b1cc', key: '#f4f6fc', mod: '#9a4a00', layer: '#6b2fc0', fn: '#08704a', bt: '#0a5f94' };
+
+function drawPdfPage(first) {
+  const P = PDF_PAGE, C = PDF_COLOR, font = getComputedStyle(document.body).fontFamily;
+  const canvas = mk('canvas');
+  canvas.width = Math.round(P.w * P.scale); canvas.height = Math.round(P.h * P.scale);
+  const g = canvas.getContext('2d');
+  g.scale(P.scale, P.scale);
+  g.fillStyle = '#fff'; g.fillRect(0, 0, P.w, P.h);
+  g.textBaseline = 'middle';
+  const text = (t, x, y, size, color, weight = 400, align = 'left', maxW) => {
+    g.font = `${weight} ${size}px ${font}`; g.fillStyle = color; g.textAlign = align; g.fillText(t, x, y, maxW);
+  };
+  text('poached_eggs keymap', P.mx, P.my + 8, 14, C.text, 700);
+  text(srcLabel, P.w - P.mx, P.my + 8, 8, C.dim, 400, 'right', 260);
+
+  const U = (P.w - P.mx * 2) / 1600, ghost = $('ghost').checked;
+  const step = (P.h - P.my * 2 - P.head) / P.perPage;
+  layers.slice(first, first + P.perPage).forEach((l, n) => {
+    const li = first + n, top = P.my + P.head + step * n;
+    text(`${li}  ${LAYER_NAMES[li] || l.name}`, P.mx, top + 7, 11, C.text, 700);
+    PHYS.forEach(([px, py, pw], i) => {
+      const d = displayKey(li, i, ghost), kind = d.cls.split(' ')[0];
+      const x = P.mx + px * U + 1, y = top + P.title + py * U + 1, w = pw * U - 2, h = 100 * U - 2;
+      const empty = kind === 'none' || kind === 'trans';
+      g.beginPath(); g.roundRect(x, y, w, h, 4);
+      if (!empty) { g.fillStyle = C.key; g.fill(); }
+      g.setLineDash(empty ? [2, 2] : []);
+      g.lineWidth = 0.6; g.strokeStyle = kind === 'layer' ? C.layer : C.border; g.stroke();
+      if (kind === 'none') return;
+      // 画面と同じく + や _ で折り返し、収まるまで文字を縮める
+      const parts = String(d.main).split(/(?<=[+_])/), subH = d.sub ? 7 : 0, weight = empty ? 400 : 600;
+      let size = 11.5, lines;
+      for (; ; size -= 0.5) {
+        g.font = `${weight} ${size}px ${font}`;
+        lines = [''];
+        for (const p of parts) {
+          if (lines.at(-1) && g.measureText(lines.at(-1) + p).width > w - 4) lines.push(p);
+          else lines[lines.length - 1] += p;
+        }
+        if (size <= 4 || (lines.every(t => g.measureText(t).width <= w - 4) && lines.length * size * 1.1 + subH <= h - 3)) break;
+      }
+      const lh = size * 1.1, y0 = y + (h - lines.length * lh - subH) / 2 + lh / 2;
+      lines.forEach((t, j) => text(t, x + w / 2, y0 + j * lh, size, empty ? C.dim : C[kind] || C.text, weight, 'center', w - 4));
+      if (d.sub) text(d.sub, x + w / 2, y0 + lines.length * lh - lh / 2 + subH / 2, 5.5, C.dim, 400, 'center', w - 4);
+    });
+  });
+  return canvas;
+}
+async function deflate(bytes) {
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer());
+}
+async function buildPdf() {
+  const enc = new TextEncoder(), chunks = [], offsets = [];
+  let size = 0;
+  const put = c => { const b = typeof c === 'string' ? enc.encode(c) : c; chunks.push(b); size += b.length; };
+  const obj = (n, dict, stream) => {
+    offsets[n] = size;
+    put(`${n} 0 obj\n${dict}\n`);
+    if (stream) { put('stream\n'); put(stream); put('\nendstream\n'); }
+    put('endobj\n');
+  };
+  const { w, h, perPage } = PDF_PAGE, pages = Math.ceil(layers.length / perPage);
+  // 圧縮を待つ間に編集や読込をされても内容が混ざらないよう、全ページを先に描く
+  const canvases = Array.from({ length: pages }, (_, p) => drawPdfPage(p * perPage));
+  put('%PDF-1.4\n');
+  put(new Uint8Array([0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a])); // バイナリを含む目印
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Count ${pages} /Kids [${Array.from({ length: pages }, (_, p) => `${3 + p * 3} 0 R`).join(' ')}] >>`);
+  for (let p = 0; p < pages; p++) {
+    const n = 3 + p * 3, canvas = canvases[p];
+    const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+    const rgb = new Uint8Array(data.length / 4 * 3);
+    for (let i = 0, j = 0; i < data.length; i += 4) { rgb[j++] = data[i]; rgb[j++] = data[i + 1]; rgb[j++] = data[i + 2]; }
+    const img = await deflate(rgb), content = enc.encode(`q ${w} 0 0 ${h} 0 0 cm /Im Do Q`);
+    obj(n, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im ${n + 2} 0 R >> >> /Contents ${n + 1} 0 R >>`);
+    obj(n + 1, `<< /Length ${content.length} >>`, content);
+    obj(n + 2, `<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${img.length} >>`, img);
+  }
+  const xref = size;
+  put(`xref\n0 ${offsets.length}\n0000000000 65535 f \n`);
+  for (const o of offsets.slice(1)) put(String(o).padStart(10, '0') + ' 00000 n \n');
+  put(`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  return new Blob(chunks, { type: 'application/pdf' });
+}
+async function exportPdf() {
+  const b = $('pdf');
+  b.disabled = true;
+  try {
+    download(await buildPdf(), PDF_NAME);
+    toast(`${PDF_NAME} をダウンロードしました`);
+  } catch (err) { toast('PDF を作成できませんでした: ' + err.message); }
+  b.disabled = false;
+}
+
 function load(text, label) {
   const parsed = parse(text);
   srcText = savedText = text; srcLabel = label;
@@ -538,9 +645,11 @@ function load(text, label) {
   $('src').textContent = label;
   $('msg').hidden = true; $('board').hidden = false;
   cur = 0;
+  $('pdf').disabled = false;
   renderAll();
 }
 $('save').onclick = save;
+$('pdf').onclick = exportPdf;
 $('revertAll').onclick = () => { if (confirm('全ての変更を元に戻しますか?')) { layers.forEach(l => l.keys.forEach(k => k.cur = k.orig)); renderAll(); } };
 $('ghost').onchange = () => layers.length && render();
 $('q').oninput = () => layers.length && renderList();
