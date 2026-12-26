@@ -71,8 +71,7 @@
   .chip { border:1px solid var(--control); background:var(--raised); border-radius:6px; padding:1px 6px; font-size:10px; cursor:pointer; }
   .chip:hover { border-color:var(--acc); }
   .chip.chg { border-color:var(--chg); color:var(--chg); }
-  .row.free { opacity:.75; }
-  .row.free .lab { font-weight:400; }
+  .row.free .lab { font-weight:400; color:var(--dim); }
   .row.dup .lab::after { content:" ×" attr(data-n); color:var(--chg); font-size:10px; }
   /* editor */
   dialog { width:min(820px,94vw); max-height:90vh; background:var(--panel); color:var(--txt); border:1px solid var(--line); border-radius:20px; padding:0; box-shadow:var(--shadow); }
@@ -123,7 +122,7 @@
     <div class="stat" id="stat"></div>
     <div class="ctl">
       <input type="search" id="q" placeholder="絞り込み (例: Ctrl, F5, JP_, mo)">
-      <label><input type="checkbox" id="free"> 未配置の 英字・数字・Fキー・矢印等も表示 (薄く)</label>
+      <label><input type="checkbox" id="free"> 未配置の 英字・数字・Fキー・矢印等も表示</label>
     </div>
     <div id="list"></div>
   </aside>
